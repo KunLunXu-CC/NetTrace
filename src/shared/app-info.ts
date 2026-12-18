@@ -6,7 +6,7 @@ export interface AppInfo {
   cliError?: string
 }
 
-export const APP_INFO_CHANNEL = 'app:get-info'
+export const CAPTURE_STATUS_CHANGED_CHANNEL = 'capture:status-changed'
 
 export interface AppBridge {
   getInfo: () => Promise<AppInfo>
@@ -104,13 +104,3 @@ export interface SocketMessageSummary extends WebSocketMessage {
 export type CaptureDetail =
   | { kind: 'request'; record: CaptureRecord }
   | { kind: 'socket'; record: CaptureRecord; messages: SocketMessageSummary[] }
-
-export const CAPTURE_START_CHANNEL = 'capture:start'
-export const CAPTURE_STOP_CHANNEL = 'capture:stop'
-export const CAPTURE_STATUS_CHANNEL = 'capture:status'
-export const CAPTURE_STATUS_CHANGED_CHANNEL = 'capture:status-changed'
-export const CAPTURE_CLEAR_HISTORY_CHANNEL = 'capture:clear-history'
-export const CAPTURE_CLEAR_SOCKET_MESSAGES_CHANNEL = 'capture:clear-socket-messages'
-export const CAPTURE_LIST_CHANNEL = 'capture:list'
-export const CAPTURE_DETAIL_CHANNEL = 'capture:detail'
-export const CAPTURE_SOCKET_MESSAGE_CHANNEL = 'capture:socket-message'

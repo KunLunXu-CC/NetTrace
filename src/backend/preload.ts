@@ -1,16 +1,24 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { APP_INFO_CHANNEL, CAPTURE_CLEAR_HISTORY_CHANNEL, CAPTURE_CLEAR_SOCKET_MESSAGES_CHANNEL, CAPTURE_DETAIL_CHANNEL, CAPTURE_LIST_CHANNEL, CAPTURE_SOCKET_MESSAGE_CHANNEL, CAPTURE_START_CHANNEL, CAPTURE_STATUS_CHANNEL, CAPTURE_STATUS_CHANGED_CHANNEL, CAPTURE_STOP_CHANNEL, type AppBridge, type CaptureStatus } from '../shared/app-info'
+import { BACKEND_IPC_CHANNEL, type BackendMethod, type BackendRequest, type BackendResult } from '../shared/backend-api'
+import { CAPTURE_STATUS_CHANGED_CHANNEL, type AppBridge, type CaptureStatus } from '../shared/app-info'
+
+const invokeBackendApi = <Method extends BackendMethod>(request: BackendRequest<Method>) =>
+  ipcRenderer.invoke(BACKEND_IPC_CHANNEL, request) as Promise<BackendResult<Method>>
 
 const appBridge: AppBridge = {
-  getInfo: () => ipcRenderer.invoke(APP_INFO_CHANNEL),
-  getCaptureStatus: () => ipcRenderer.invoke(CAPTURE_STATUS_CHANNEL),
-  getCaptureList: (query) => ipcRenderer.invoke(CAPTURE_LIST_CHANNEL, query),
-  getCaptureDetail: (revision, id) => ipcRenderer.invoke(CAPTURE_DETAIL_CHANNEL, revision, id),
-  getSocketMessage: (revision, connectionId, messageId) => ipcRenderer.invoke(CAPTURE_SOCKET_MESSAGE_CHANNEL, revision, connectionId, messageId),
-  clearCaptureHistory: (revision) => ipcRenderer.invoke(CAPTURE_CLEAR_HISTORY_CHANNEL, revision),
-  clearSocketMessages: (revision, connectionId) => ipcRenderer.invoke(CAPTURE_CLEAR_SOCKET_MESSAGES_CHANNEL, revision, connectionId),
-  startCapture: (options) => ipcRenderer.invoke(CAPTURE_START_CHANNEL, options),
-  stopCapture: () => ipcRenderer.invoke(CAPTURE_STOP_CHANNEL),
+  getInfo: () => invokeBackendApi({ method: 'app.getInfo', payload: null }),
+  getCaptureStatus: () => invokeBackendApi({ method: 'capture.getStatus', payload: null }),
+  getCaptureList: (query) => invokeBackendApi({ method: 'capture.list', payload: query }),
+  getCaptureDetail: (revision, id) => invokeBackendApi({ method: 'capture.detail', payload: { revision, id } }),
+  getSocketMessage: (revision, connectionId, messageId) => invokeBackendApi({
+    method: 'capture.socketMessage', payload: { revision, connectionId, messageId },
+  }),
+  clearCaptureHistory: (revision) => invokeBackendApi({ method: 'capture.clearHistory', payload: { revision } }),
+  clearSocketMessages: (revision, connectionId) => invokeBackendApi({
+    method: 'capture.clearSocketMessages', payload: { revision, connectionId },
+  }),
+  startCapture: (options) => invokeBackendApi({ method: 'capture.start', payload: options }),
+  stopCapture: () => invokeBackendApi({ method: 'capture.stop', payload: null }),
   onCaptureStatus: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, status: CaptureStatus) => listener(status)
     ipcRenderer.on(CAPTURE_STATUS_CHANGED_CHANNEL, handler)

@@ -1,8 +1,10 @@
-import { app, BrowserWindow, ipcMain, nativeImage } from 'electron'
+import { app, BrowserWindow, nativeImage } from 'electron'
 import { join } from 'node:path'
-import { CaptureManager } from './capture/capture-manager'
+import { captureManager } from './capture/runtime'
 import { CaptureControlServer } from './capture/control-server'
-import { APP_INFO_CHANNEL, CAPTURE_CLEAR_HISTORY_CHANNEL, CAPTURE_CLEAR_SOCKET_MESSAGES_CHANNEL, CAPTURE_DETAIL_CHANNEL, CAPTURE_LIST_CHANNEL, CAPTURE_SOCKET_MESSAGE_CHANNEL, CAPTURE_START_CHANNEL, CAPTURE_STATUS_CHANNEL, CAPTURE_STATUS_CHANGED_CHANNEL, CAPTURE_STOP_CHANNEL, type AppInfo, type CaptureListQuery, type CaptureStartOptions } from '../shared/app-info'
+import { CAPTURE_STATUS_CHANGED_CHANNEL } from '../shared/app-info'
+import { closeBackendServices, registerBackendServices } from './services/register-services'
+import { setCliCommandStatus } from './app-info-state'
 
 const currentDir = __dirname
 app.setName('NetTrace')
@@ -14,8 +16,6 @@ const { installCliCommand, removeCliCommand } = require('./capture/cli-installer
 let mainWindow: BrowserWindow | null = null
 let waitingForCaptureCleanup = false
 let cliPath: string | undefined
-let cliError: string | undefined
-const captureManager = new CaptureManager()
 const captureControlServer = new CaptureControlServer(captureManager)
 
 if (!ownsInstanceLock) {
@@ -68,32 +68,13 @@ const createWindow = (): void => {
   })
 }
 
-ipcMain.handle(APP_INFO_CHANNEL, (): AppInfo => ({
-  name: app.getName(),
-  version: app.getVersion(),
-  platform: process.platform,
-  cliPath,
-  cliError,
-}))
-
-ipcMain.handle(CAPTURE_STATUS_CHANNEL, () => captureManager.getStatus())
-ipcMain.handle(CAPTURE_START_CHANNEL, (_event, options: CaptureStartOptions) => captureManager.start(options))
-ipcMain.handle(CAPTURE_STOP_CHANNEL, () => captureManager.stop())
-ipcMain.handle(CAPTURE_LIST_CHANNEL, (_event, query: CaptureListQuery) => captureManager.list(query))
-ipcMain.handle(CAPTURE_DETAIL_CHANNEL, (_event, revision: number, id: string) => captureManager.detail(revision, id))
-ipcMain.handle(CAPTURE_SOCKET_MESSAGE_CHANNEL, (_event, revision: number, connectionId: string, messageId: string) => {
-  return captureManager.socketMessage(revision, connectionId, messageId)
-})
-ipcMain.handle(CAPTURE_CLEAR_HISTORY_CHANNEL, (_event, revision: number) => captureManager.clearHistory(revision))
-ipcMain.handle(CAPTURE_CLEAR_SOCKET_MESSAGES_CHANNEL, (_event, revision: number, connectionId: string) => {
-  return captureManager.clearSocketMessages(revision, connectionId)
-})
 captureManager.subscribeStatus((status) => {
   mainWindow?.webContents.send(CAPTURE_STATUS_CHANGED_CHANNEL, status)
 })
 
 app.whenReady().then(async () => {
   if (!ownsInstanceLock) return
+  registerBackendServices()
   if (process.env.ELECTRON_RENDERER_URL) {
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
       process.once(signal, () => app.quit())
@@ -105,10 +86,12 @@ app.whenReady().then(async () => {
   await captureControlServer.start()
   try {
     cliPath = installCliCommand(join(currentDir, 'capture/cli/nettrace.cjs'))
+    setCliCommandStatus(cliPath, undefined)
     console.info(`[NetTrace] CLI command installed: ${cliPath}`)
   } catch (error) {
-    cliError = error instanceof Error ? error.message : String(error)
-    console.warn('[NetTrace] CLI command installation failed:', error)
+    const cliError = error instanceof Error ? error.message : String(error)
+    setCliCommandStatus(undefined, cliError)
+    console.warn('[NetTrace] CLI command installation failed:', cliError)
   }
   createWindow()
   app.on('activate', () => {
@@ -127,7 +110,7 @@ app.on('before-quit', (event) => {
   if (waitingForCaptureCleanup) return
   event.preventDefault()
   waitingForCaptureCleanup = true
-  void captureManager.stop()
+  void closeBackendServices()
     .then(() => captureControlServer.stop())
     .catch((error: unknown) => console.error('[NetTrace] Failed to stop capture services:', error))
     .finally(() => {
