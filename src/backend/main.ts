@@ -6,6 +6,7 @@ import { APP_INFO_CHANNEL, CAPTURE_RECORD_CHANNEL, CAPTURE_START_CHANNEL, CAPTUR
 
 const currentDir = __dirname
 app.setName('NetTrace')
+const ownsInstanceLock = app.requestSingleInstanceLock()
 const { installCliCommand, removeCliCommand } = require('./capture/cli-installer.cjs') as {
   installCliCommand: (sourcePath: string) => string
   removeCliCommand: (commandPath: string | undefined) => boolean
@@ -16,6 +17,20 @@ let cliPath: string | undefined
 let cliError: string | undefined
 const captureManager = new CaptureManager()
 const captureControlServer = new CaptureControlServer(captureManager)
+
+if (!ownsInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) {
+      createWindow()
+      return
+    }
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  })
+}
 
 const createWindow = (): void => {
   const isMacOS = process.platform === 'darwin'
@@ -69,20 +84,22 @@ captureManager.subscribe((record) => {
 })
 
 app.whenReady().then(async () => {
+  if (!ownsInstanceLock) return
+  if (process.env.ELECTRON_RENDERER_URL) {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+      process.once(signal, () => app.quit())
+    }
+  }
   if (process.platform === 'darwin' && app.dock) {
     app.dock.setIcon(nativeImage.createFromPath(join(currentDir, 'nettrace.png')))
   }
+  await captureControlServer.start()
   try {
     cliPath = installCliCommand(join(currentDir, 'capture/cli/nettrace.cjs'))
     console.info(`[NetTrace] CLI command installed: ${cliPath}`)
   } catch (error) {
     cliError = error instanceof Error ? error.message : String(error)
     console.warn('[NetTrace] CLI command installation failed:', error)
-  }
-  try {
-    await captureControlServer.start()
-  } catch (error) {
-    console.error('[NetTrace] CLI control server unavailable:', error)
   }
   createWindow()
   app.on('activate', () => {
