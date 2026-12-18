@@ -345,6 +345,62 @@ if (captureSocketPath) {
     const Module = require('node:module')
     const originalLoad = Module._load
     const patched = new WeakSet()
+    const connections = new WeakMap()
+    const getWebSocketConnection = (socket) => {
+      const existing = connections.get(socket)
+      if (existing) return existing
+      const url = String(socket.url || socket._url || '')
+      if (!url) return
+      const connectionId = crypto.randomUUID()
+      const record = {
+        id: connectionId,
+        timestamp: new Date().toISOString(),
+        processId: process.pid,
+        source: 'node',
+        resourceType: 'socket',
+        method: 'WS',
+        url,
+        requestHeaders: {},
+        durationMs: 0,
+        webSocket: { connectionId },
+      }
+      const connection = { record, sequence: 0 }
+      connections.set(socket, connection)
+      emit(record)
+      return connection
+    }
+    const emitWebSocketMessage = async (socket, direction, data, isBinary) => {
+      try {
+        const connection = getWebSocketConnection(socket)
+        if (!connection) return
+        const sequence = ++connection.sequence
+        const timestamp = new Date().toISOString()
+        const connectionId = connection.record.id
+        const chunks = Array.isArray(data) ? data : [data]
+        const buffers = data instanceof Blob ? [] : chunks.map((chunk) => {
+          if (Buffer.isBuffer(chunk)) return chunk
+          if (ArrayBuffer.isView(chunk)) return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+          if (chunk instanceof ArrayBuffer) return Buffer.from(chunk)
+          return Buffer.from(String(chunk ?? ''))
+        })
+        const byteLength = data instanceof Blob ? data.size : buffers.reduce((total, buffer) => total + buffer.length, 0)
+        let body
+        if (captureBodies) {
+          body = data instanceof Blob
+            ? Buffer.from(await data.slice(0, maxBodyBytes).arrayBuffer())
+            : Buffer.concat(buffers, Math.min(byteLength, maxBodyBytes))
+        }
+        emit({
+          ...connection.record,
+          id: `${connectionId}-${sequence}`,
+          timestamp,
+          requestBody: body && (isBinary ? `base64:${body.toString('base64')}` : body.toString('utf8')),
+          webSocket: { connectionId, message: { direction, byteLength, sequence } },
+        })
+      } catch {
+        // Capture must never interrupt the observed socket.
+      }
+    }
     const instrumentWebSocketExport = (exported) => {
       const WebSocketConstructor = exported?.WebSocket ?? exported
       const prototype = WebSocketConstructor?.prototype
@@ -353,24 +409,17 @@ if (captureSocketPath) {
       const originalSend = prototype.send
       const originalEmit = prototype.emit
       prototype.send = function netTraceWsSend(data, ...args) {
-        emitWebSocketFrame(this, 'WS →', data)
-        return originalSend.call(this, data, ...args)
+        const isOpen = this.readyState === WebSocketConstructor.OPEN
+        const result = originalSend.call(this, data, ...args)
+        if (isOpen) void emitWebSocketMessage(this, 'sent', data, args[0]?.binary ?? (typeof data !== 'string' && typeof data !== 'number'))
+        return result
       }
       prototype.emit = function netTraceWsEmit(event, data, ...args) {
-        if (event === 'message') emitWebSocketFrame(this, 'WS ←', data, args[0] === true)
+        if (event === 'open') getWebSocketConnection(this)
+        if (event === 'message') void emitWebSocketMessage(this, 'received', data, args[0] === true)
         return originalEmit.call(this, event, data, ...args)
       }
       return exported
-    }
-    const emitWebSocketFrame = (socket, method, data, isBinary = typeof data !== 'string') => {
-      const url = String(socket.url || socket._url || socket._url?.href || '')
-      if (!url) return
-      let body
-      if (captureBodies) {
-        if (isBinary) body = `base64:${Buffer.from(data).toString('base64')}`
-        else body = String(data).slice(0, maxBodyBytes)
-      }
-      emit({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), processId: process.pid, source: 'node', method, url, requestHeaders: {}, requestBody: body, durationMs: 0 })
     }
     Module._load = function netTraceModuleLoad(request, parent, isMain) {
       const loaded = originalLoad.call(this, request, parent, isMain)

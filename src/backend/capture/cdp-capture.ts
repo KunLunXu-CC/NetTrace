@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { CaptureRecord } from '../../shared/app-info'
 
 interface DevToolsTarget {
@@ -35,7 +36,7 @@ export class CdpCapture {
   private timer: ReturnType<typeof setInterval> | null = null
   private readonly sockets = new Map<string, WebSocket>()
   private readonly records = new Map<string, CapturedRequestState>()
-  private readonly webSocketUrls = new Map<string, string>()
+  private readonly webSockets = new Map<string, { record: CaptureRecord; sequence: number }>()
   private readonly commands = new Map<string, Map<number, (result: Record<string, unknown>) => void>>()
   private readonly extraHeaders = new Map<string, Record<string, unknown>>()
   private readonly extraResponseHeaders = new Map<string, Record<string, unknown>>()
@@ -60,7 +61,8 @@ export class CdpCapture {
     for (const socket of this.sockets.values()) socket.close()
     this.sockets.clear()
     this.records.clear()
-    this.webSocketUrls.clear()
+    this.webSockets.clear()
+    this.commands.clear()
     this.extraHeaders.clear()
     this.extraResponseHeaders.clear()
   }
@@ -70,6 +72,7 @@ export class CdpCapture {
       const response = await fetch(`http://127.0.0.1:${this.port}/json/list`, { signal: AbortSignal.timeout(800) })
       if (!response.ok) return
       const targets = (await response.json()) as DevToolsTarget[]
+      if (!this.timer) return
       for (const target of targets) {
         if (target.type !== 'page' || !target.webSocketDebuggerUrl || this.sockets.has(target.id)) continue
         this.attachTarget(target)
@@ -88,6 +91,7 @@ export class CdpCapture {
       maxPostDataSize: MAX_BODY_BYTES,
     }))
     socket.addEventListener('message', (event) => {
+      if (this.sockets.get(target.id) !== socket) return
       try {
         this.handleMessage(socket, JSON.parse(String(event.data)) as CdpMessage)
       } catch {
@@ -95,10 +99,10 @@ export class CdpCapture {
       }
     })
     socket.addEventListener('close', () => {
-      this.forgetTarget(target.id)
+      if (this.sockets.get(target.id) === socket) this.forgetTarget(target.id)
     })
     socket.addEventListener('error', () => {
-      this.forgetTarget(target.id)
+      if (this.sockets.get(target.id) === socket) this.forgetTarget(target.id)
     })
   }
 
@@ -126,7 +130,7 @@ export class CdpCapture {
     this.commands.delete(targetId)
     const prefix = `${targetId}:`
     for (const requestKey of this.records.keys()) if (requestKey.startsWith(prefix)) this.records.delete(requestKey)
-    for (const requestKey of this.webSocketUrls.keys()) if (requestKey.startsWith(prefix)) this.webSocketUrls.delete(requestKey)
+    for (const requestKey of this.webSockets.keys()) if (requestKey.startsWith(prefix)) this.webSockets.delete(requestKey)
     for (const requestKey of this.extraHeaders.keys()) if (requestKey.startsWith(prefix)) this.extraHeaders.delete(requestKey)
     for (const requestKey of this.extraResponseHeaders.keys()) if (requestKey.startsWith(prefix)) this.extraResponseHeaders.delete(requestKey)
   }
@@ -143,33 +147,49 @@ export class CdpCapture {
     const requestId = String(params.requestId ?? '')
     const requestKey = `${this.socketKey(socket)}:${requestId}`
     if (message.method === 'Network.webSocketCreated') {
-      this.webSocketUrls.set(requestKey, String(params.url ?? ''))
+      if (this.webSockets.has(requestKey) || typeof params.url !== 'string' || !params.url) return
+      const connectionId = randomUUID()
+      const record: CaptureRecord = {
+        id: connectionId,
+        timestamp: new Date().toISOString(),
+        processId: 0,
+        source: 'chromium',
+        resourceType: 'socket',
+        method: 'WS',
+        url: params.url,
+        requestHeaders: {},
+        durationMs: 0,
+        webSocket: { connectionId },
+      }
+      this.webSockets.set(requestKey, { record, sequence: 0 })
+      this.onRecord({ ...record })
       return
     }
     if (message.method === 'Network.webSocketClosed') {
-      this.webSocketUrls.delete(requestKey)
+      this.webSockets.delete(requestKey)
       return
     }
     if (message.method === 'Network.webSocketFrameSent' || message.method === 'Network.webSocketFrameReceived') {
       const response = params.response as Record<string, unknown> | undefined
       const payload = response?.payloadData
-      const url = this.webSocketUrls.get(requestKey)
-      if (url && payload !== undefined) {
+      const connection = this.webSockets.get(requestKey)
+      if (connection && typeof payload === 'string') {
+        const direction = message.method.endsWith('Sent') ? 'sent' : 'received'
+        // CDP encodes non-text frame payloads as Base64.
+        const isText = Number(response?.opcode) === 1
+        const sequence = ++connection.sequence
+        const connectionId = connection.record.id
+        const encoding = isText ? 'utf8' : 'base64'
+        const byteLength = Buffer.byteLength(payload, encoding)
+        const body = this.captureBodies && byteLength > MAX_BODY_BYTES
+          ? Buffer.from(payload, encoding).subarray(0, MAX_BODY_BYTES).toString(encoding)
+          : payload
         this.onRecord({
-          id: `cdp-ws-${requestKey}-${Date.now()}-${Math.random()}`,
+          ...connection.record,
+          id: `${connectionId}-${sequence}`,
           timestamp: new Date().toISOString(),
-          processId: 0,
-          source: 'chromium',
-          resourceType: 'socket',
-          method: message.method.endsWith('Sent') ? 'WS →' : 'WS ←',
-          url,
-          requestHeaders: {},
-          requestBody: this.captureBodies
-            ? Number(response?.opcode) === 2
-              ? '[binary WebSocket frame]'
-              : String(payload).slice(0, MAX_BODY_BYTES)
-            : undefined,
-          durationMs: 0,
+          requestBody: this.captureBodies ? (isText ? body : `base64:${body}`) : undefined,
+          webSocket: { connectionId, message: { direction, byteLength, sequence } },
         })
       }
       return

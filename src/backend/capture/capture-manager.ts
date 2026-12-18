@@ -4,18 +4,20 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { CaptureRecord, CaptureStartOptions, CaptureStatus } from '../../shared/app-info'
+import type { CaptureListQuery, CaptureRecord, CaptureStartOptions, CaptureStatus } from '../../shared/app-info'
+import { CaptureHistory } from './capture-history'
 import { CdpCapture } from './cdp-capture'
 
-const MAX_RECORDS = 10_000
 const BUILT_HOOK_PATH = fileURLToPath(new URL('../main/capture/node-hook.cjs', import.meta.url))
 
 export class CaptureManager {
   private server: Server | null = null
   private child: ChildProcess | null = null
   private socketDirectory: string | null = null
-  private records: CaptureRecord[] = []
-  private listeners = new Set<(record: CaptureRecord) => void>()
+  private captureSockets = new Set<Socket>()
+  private readonly history = new CaptureHistory()
+  private statusListeners = new Set<(status: CaptureStatus) => void>()
+  private revision = 0
   private cdpCapture: CdpCapture | null = null
   private devtoolsPort: number | undefined
   private activeCwd: string | undefined
@@ -31,6 +33,11 @@ export class CaptureManager {
     this.starting = true
     try {
       return await this.startProcess(options)
+    } catch (error) {
+      this.child = null
+      this.clearCapture()
+      await this.closeServer()
+      throw error
     } finally {
       this.starting = false
     }
@@ -50,23 +57,16 @@ export class CaptureManager {
     const selectedHookPath = existsSync(hookPath) ? hookPath : BUILT_HOOK_PATH
     this.socketDirectory = mkdtempSync(join(tmpdir(), 'nettrace-'))
     const socketPath = join(this.socketDirectory, 'capture.sock')
-    this.server = createServer((socket) => this.acceptRecord(socket))
-    try {
-      await new Promise<void>((resolvePromise, reject) => {
-        this.server?.once('error', reject)
-        this.server?.listen(socketPath, () => {
-          this.server?.removeListener('error', reject)
-          resolvePromise()
-        })
+    const server = createServer((socket) => this.acceptRecord(socket, generation))
+    this.server = server
+    await new Promise<void>((resolvePromise, reject) => {
+      server.once('error', reject)
+      server.listen(socketPath, () => {
+        server.removeListener('error', reject)
+        resolvePromise()
       })
-    } catch (error) {
-      await this.closeServer()
-      throw error
-    }
-    if (generation !== this.startGeneration) {
-      await this.closeServer()
-      throw new Error('启动已取消')
-    }
+    })
+    if (generation !== this.startGeneration) throw new Error('启动已取消')
     chmodSync(socketPath, 0o600)
     const env = { ...process.env, ...options.env }
     const existingOptions = env.NODE_OPTIONS ?? ''
@@ -81,8 +81,7 @@ export class CaptureManager {
     this.activeCwd = cwd
     this.activeCommand = [command, ...(options.args ?? [])].join(' ')
     this.activeCaptureBodies = options.captureBodies
-    this.cdpCapture = new CdpCapture((record) => this.publish(record), options.captureBodies, devtoolsPort)
-    this.cdpCapture.start()
+    this.cdpCapture = new CdpCapture((record) => this.publish(record, generation), options.captureBodies, devtoolsPort)
     const shell = options.shell ?? (options.args === undefined || process.platform === 'win32')
     this.child = spawn(command, options.args ?? [], {
       cwd,
@@ -94,31 +93,28 @@ export class CaptureManager {
     const child = this.child
     child.stdout?.on('data', (chunk: Buffer) => this.publishOutput('stdout', chunk))
     child.stderr?.on('data', (chunk: Buffer) => this.publishOutput('stderr', chunk))
+    child.once('exit', () => {
+      if (this.child !== child) return
+      this.clearCapture()
+      void this.closeServer()
+    })
     child.once('close', () => {
       if (this.child !== child) return
       this.child = null
-      this.devtoolsPort = undefined
-      this.activeCwd = undefined
-      this.activeCommand = undefined
-      this.activeCaptureBodies = false
-      this.cdpCapture?.stop()
-      this.cdpCapture = null
-      for (const listener of this.exitListeners) listener(child.exitCode, child.signalCode)
+      this.clearCapture()
       void this.closeServer()
+      for (const listener of this.exitListeners) listener(child.exitCode, child.signalCode)
     })
     await new Promise<void>((resolvePromise, reject) => {
-      child.once('spawn', () => resolvePromise())
+      child.once('spawn', () => {
+        if (generation === this.startGeneration) {
+          this.revision += 1
+          this.cdpCapture?.start()
+          this.publishStatus()
+        }
+        resolvePromise()
+      })
       child.once('error', reject)
-    }).catch(async (error: unknown) => {
-      if (this.child === child) this.child = null
-      this.devtoolsPort = undefined
-      this.activeCwd = undefined
-      this.activeCommand = undefined
-      this.activeCaptureBodies = false
-      this.cdpCapture?.stop()
-      this.cdpCapture = null
-      await this.closeServer()
-      throw error
     })
     return { pid: child.pid ?? 0, devtoolsPort }
   }
@@ -126,6 +122,8 @@ export class CaptureManager {
   stop = async (): Promise<void> => {
     this.startGeneration += 1
     const child = this.child
+    this.clearCapture()
+    const closingServer = this.starting && !child ? undefined : this.closeServer()
     if (child) {
       if (child.exitCode === null && child.signalCode === null) signalProcessTree(child, 'SIGTERM')
       await new Promise<void>((resolvePromise) => {
@@ -149,31 +147,50 @@ export class CaptureManager {
       })
     }
     if (this.child === child) this.child = null
-    if (this.child === null) {
-      this.activeCwd = undefined
-      this.activeCommand = undefined
-      this.activeCaptureBodies = false
-    }
-    await this.closeServer()
-    this.cdpCapture?.stop()
-    this.cdpCapture = null
+    await closingServer
   }
 
-  getStatus = (includeRecords = true): CaptureStatus => {
+  getStatus = (): CaptureStatus => {
     return {
-      running: Boolean(this.child),
-      pid: this.child?.pid,
+      revision: this.revision,
+      running: Boolean(this.child && this.activeCwd),
+      pid: this.activeCwd ? this.child?.pid : undefined,
       devtoolsPort: this.devtoolsPort,
       cwd: this.activeCwd,
       command: this.activeCommand,
       captureBodies: this.activeCaptureBodies,
-      records: includeRecords ? [...this.records] : [],
     }
   }
 
-  subscribe = (listener: (record: CaptureRecord) => void): (() => void) => {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
+  list = (query: CaptureListQuery) => query.revision === this.revision ? this.history.list(query) : null
+
+  detail = (revision: number, id: string) => revision === this.revision ? this.history.detail(id) : null
+
+  socketMessage = (revision: number, connectionId: string, messageId: string) => {
+    return revision === this.revision ? this.history.socketMessage(connectionId, messageId) : null
+  }
+
+  subscribeStatus = (listener: (status: CaptureStatus) => void): (() => void) => {
+    this.statusListeners.add(listener)
+    return () => this.statusListeners.delete(listener)
+  }
+
+  private publishStatus = (): void => {
+    const status = this.getStatus()
+    for (const listener of this.statusListeners) listener(status)
+  }
+
+  private clearCapture = (): void => {
+    if (!this.activeCwd) return
+    this.activeCwd = undefined
+    this.activeCommand = undefined
+    this.devtoolsPort = undefined
+    this.activeCaptureBodies = false
+    this.history.clear()
+    this.cdpCapture?.stop()
+    this.cdpCapture = null
+    this.revision += 1
+    this.publishStatus()
   }
 
   subscribeOutput = (listener: (stream: 'stdout' | 'stderr', chunk: Buffer) => void): (() => void) => {
@@ -186,7 +203,14 @@ export class CaptureManager {
     return () => this.exitListeners.delete(listener)
   }
 
-  private acceptRecord = (socket: Socket): void => {
+  private acceptRecord = (socket: Socket, generation: number): void => {
+    if (generation !== this.startGeneration || !this.activeCwd) {
+      socket.destroy()
+      return
+    }
+    this.captureSockets.add(socket)
+    socket.on('close', () => this.captureSockets.delete(socket))
+    socket.on('error', () => socket.destroy())
     let buffer = ''
     socket.setEncoding('utf8')
     socket.on('data', (chunk: string) => {
@@ -204,7 +228,7 @@ export class CaptureManager {
           const record = JSON.parse(line) as CaptureRecord
           if (!record.id || !record.url || !record.method) continue
           record.id = `${record.processId}-${record.id}`
-          this.publish(record)
+          this.publish(record, generation)
         } catch {
           // Ignore malformed or partial records from a child process.
         }
@@ -212,11 +236,9 @@ export class CaptureManager {
     })
   }
 
-  private publish = (record: CaptureRecord): void => {
-    record.projectPath ??= this.activeCwd
-    this.records.push(record)
-    if (this.records.length > MAX_RECORDS) this.records.splice(0, this.records.length - MAX_RECORDS)
-    for (const listener of this.listeners) listener(record)
+  private publish = (record: CaptureRecord, generation: number): void => {
+    if (!this.activeCwd || generation !== this.startGeneration) return
+    this.history.add(record)
   }
 
   private publishOutput = (stream: 'stdout' | 'stderr', chunk: Buffer): void => {
@@ -227,15 +249,14 @@ export class CaptureManager {
   }
 
   private closeServer = async (): Promise<void> => {
-    if (this.server) {
-      const server = this.server
-      this.server = null
-      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
-    }
-    if (this.socketDirectory) {
-      rmSync(this.socketDirectory, { recursive: true, force: true })
-      this.socketDirectory = null
-    }
+    const server = this.server
+    const directory = this.socketDirectory
+    this.server = null
+    this.socketDirectory = null
+    for (const socket of this.captureSockets) socket.destroy()
+    this.captureSockets.clear()
+    if (server) await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
+    if (directory) rmSync(directory, { recursive: true, force: true })
   }
 }
 
