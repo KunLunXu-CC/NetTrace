@@ -2,11 +2,10 @@ import { useEffect, useState } from 'react'
 import type { SocketMessageSummary } from '../../shared/app-info'
 import { DetailValue } from './DetailValue'
 
-const timeFormat = new Intl.DateTimeFormat(undefined, {
+const timeFormat = new Intl.DateTimeFormat('sv-SE', {
   hour: '2-digit',
   minute: '2-digit',
   second: '2-digit',
-  fractionalSecondDigits: 3,
   hourCycle: 'h23',
 })
 
@@ -26,8 +25,7 @@ export const SocketMessages = ({ revision, connectionId, messages }: {
           <thead className="sticky top-0 bg-[#1b222d] text-[var(--muted)]">
             <tr>
               <th className="px-2 py-2 font-medium" scope="col">消息</th>
-              <th className="w-[80px] px-2 py-2 text-right font-medium" scope="col">长度（B）</th>
-              <th className="w-[94px] px-2 py-2 font-medium" scope="col">时间</th>
+              <th className="w-[78px] px-2 py-2 font-medium" scope="col">时间</th>
             </tr>
           </thead>
           <tbody>
@@ -48,8 +46,9 @@ export const SocketMessages = ({ revision, connectionId, messages }: {
                       <span className="truncate text-[#c3ccd8]">{preview}</span>
                     </button>
                   </td>
-                  <td className="border-t border-white/[.06] px-2 text-right font-mono text-[var(--muted)]">{message.byteLength}</td>
-                  <td className="border-t border-white/[.06] px-2 font-mono text-[var(--muted)]">{timeFormat.format(new Date(message.timestamp))}</td>
+                  <td className="whitespace-nowrap border-t border-white/[.06] px-2 font-mono text-[var(--muted)]">
+                    <time dateTime={message.timestamp}>{timeFormat.format(new Date(message.timestamp))}</time>
+                  </td>
                 </tr>
               )
             })}

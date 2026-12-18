@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, nativeImage } from 'electron'
 import { join } from 'node:path'
 import { CaptureManager } from './capture/capture-manager'
 import { CaptureControlServer } from './capture/control-server'
-import { APP_INFO_CHANNEL, CAPTURE_DETAIL_CHANNEL, CAPTURE_LIST_CHANNEL, CAPTURE_SOCKET_MESSAGE_CHANNEL, CAPTURE_START_CHANNEL, CAPTURE_STATUS_CHANNEL, CAPTURE_STATUS_CHANGED_CHANNEL, CAPTURE_STOP_CHANNEL, type AppInfo, type CaptureListQuery, type CaptureStartOptions } from '../shared/app-info'
+import { APP_INFO_CHANNEL, CAPTURE_CLEAR_HISTORY_CHANNEL, CAPTURE_CLEAR_SOCKET_MESSAGES_CHANNEL, CAPTURE_DETAIL_CHANNEL, CAPTURE_LIST_CHANNEL, CAPTURE_SOCKET_MESSAGE_CHANNEL, CAPTURE_START_CHANNEL, CAPTURE_STATUS_CHANNEL, CAPTURE_STATUS_CHANGED_CHANNEL, CAPTURE_STOP_CHANNEL, type AppInfo, type CaptureListQuery, type CaptureStartOptions } from '../shared/app-info'
 
 const currentDir = __dirname
 app.setName('NetTrace')
@@ -83,6 +83,10 @@ ipcMain.handle(CAPTURE_LIST_CHANNEL, (_event, query: CaptureListQuery) => captur
 ipcMain.handle(CAPTURE_DETAIL_CHANNEL, (_event, revision: number, id: string) => captureManager.detail(revision, id))
 ipcMain.handle(CAPTURE_SOCKET_MESSAGE_CHANNEL, (_event, revision: number, connectionId: string, messageId: string) => {
   return captureManager.socketMessage(revision, connectionId, messageId)
+})
+ipcMain.handle(CAPTURE_CLEAR_HISTORY_CHANNEL, (_event, revision: number) => captureManager.clearHistory(revision))
+ipcMain.handle(CAPTURE_CLEAR_SOCKET_MESSAGES_CHANNEL, (_event, revision: number, connectionId: string) => {
+  return captureManager.clearSocketMessages(revision, connectionId)
 })
 captureManager.subscribeStatus((status) => {
   mainWindow?.webContents.send(CAPTURE_STATUS_CHANGED_CHANNEL, status)

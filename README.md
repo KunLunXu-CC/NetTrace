@@ -72,7 +72,7 @@ nettrace --help
 nettrace run -- pnpm dev
 ```
 
-默认采集请求与响应头、正文和 Cookie 等原始值，不做凭证脱敏。正文最多保留 5 MB，二进制内容以 Base64 显示；可用 `nettrace run --no-capture-bodies -- pnpm dev` 关闭正文采集。记录只保存在 NetTrace 进程内存中，监控期间保留最近 2,000 条采集记录，停止监控时清空。
+默认采集请求与响应头、正文和 Cookie 等原始值，不做凭证脱敏。正文最多保留 5 MB，二进制内容以 Base64 显示；可用 `nettrace run --no-capture-bodies -- pnpm dev` 关闭正文采集。记录只保存在 NetTrace 进程内存中，监控期间每种资源类型保留最新 2,000 条采集记录，各分类和「全部」列表均最多显示最新 200 条，停止监控时清空。
 
 ## 捕获范围
 

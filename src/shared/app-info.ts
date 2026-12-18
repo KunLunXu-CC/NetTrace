@@ -14,6 +14,8 @@ export interface AppBridge {
   getCaptureList: (query: CaptureListQuery) => Promise<CaptureList | null>
   getCaptureDetail: (revision: number, id: string) => Promise<CaptureDetail | null>
   getSocketMessage: (revision: number, connectionId: string, messageId: string) => Promise<{ body?: string } | null>
+  clearCaptureHistory: (revision: number) => Promise<boolean>
+  clearSocketMessages: (revision: number, connectionId: string) => Promise<boolean>
   startCapture: (options: CaptureStartOptions) => Promise<{ pid: number; devtoolsPort: number }>
   stopCapture: () => Promise<void>
   onCaptureStatus: (listener: (status: CaptureStatus) => void) => () => void
@@ -107,6 +109,8 @@ export const CAPTURE_START_CHANNEL = 'capture:start'
 export const CAPTURE_STOP_CHANNEL = 'capture:stop'
 export const CAPTURE_STATUS_CHANNEL = 'capture:status'
 export const CAPTURE_STATUS_CHANGED_CHANNEL = 'capture:status-changed'
+export const CAPTURE_CLEAR_HISTORY_CHANNEL = 'capture:clear-history'
+export const CAPTURE_CLEAR_SOCKET_MESSAGES_CHANNEL = 'capture:clear-socket-messages'
 export const CAPTURE_LIST_CHANNEL = 'capture:list'
 export const CAPTURE_DETAIL_CHANNEL = 'capture:detail'
 export const CAPTURE_SOCKET_MESSAGE_CHANNEL = 'capture:socket-message'

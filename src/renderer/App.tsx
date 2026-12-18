@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Card } from '@heroui/react'
-import { FolderKanban, Home, Network, Play, Search, Square, X } from 'lucide-react'
+import { FolderKanban, Home, Network, Play, Search, Square, Trash2, X } from 'lucide-react'
 import type { CaptureDetail, CaptureList, CaptureResourceType, CaptureStatus } from '../shared/app-info'
 import { CAPTURE_RESOURCE_TYPES, CAPTURE_TYPE_LABELS } from '../shared/capture-type'
 import { DetailValue } from './components/DetailValue'
@@ -164,9 +164,39 @@ const OverviewPage = (props: {
     <Card className="!mt-4 !gap-3 !rounded-[9px] !border !border-[var(--border)] !bg-[#161c25d1] !p-5">
       <h2 className="m-0 text-[12px] font-medium text-[#dce1e8]">采集说明</h2>
       <p className="m-0 text-[10px] leading-relaxed text-[var(--muted)]">目前覆盖 Node.js HTTP、HTTPS、fetch，以及 Electron Chromium 请求和 WebSocket。非 Node 网络栈和 HTTP/2 不保证覆盖。</p>
-      <p className="m-0 text-[10px] leading-relaxed text-[var(--muted)]">请求头与正文保留原始值，包含 Cookie、Authorization 等凭证；每条正文最多保留 5 MB，二进制以 Base64 显示。监控期间在内存中保留最近 2,000 条请求和 WebSocket 消息，停止监控时清空。</p>
+      <p className="m-0 text-[10px] leading-relaxed text-[var(--muted)]">请求头与正文保留原始值，包含 Cookie、Authorization 等凭证；每条正文最多保留 5 MB，二进制以 Base64 显示。监控期间每种资源类型保留最新 2,000 条采集记录，各分类和「全部」列表均最多显示最新 200 条，停止监控时清空。</p>
       <p className="m-0 text-[10px] leading-relaxed text-[var(--muted)]">NetTrace 一次监控一个项目。</p>
     </Card>
+  </div>
+}
+
+const ClearCaptureButton = ({ label, onClear }: { label: string; onClear: () => Promise<boolean> }) => {
+  const [pending, setPending] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  const clear = async () => {
+    setPending(true)
+    setFailed(false)
+    try {
+      setFailed(!await onClear())
+    } catch {
+      setFailed(true)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return <div className="flex shrink-0 items-center gap-2">
+    {failed && <span className="text-[10px] text-[#ed8585]" role="status">清空失败，请重试</span>}
+    <button
+      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border)] px-2 text-[10px] text-[var(--muted)] hover:bg-white/5 disabled:opacity-50"
+      type="button"
+      disabled={pending}
+      onClick={() => void clear()}
+    >
+      <Trash2 size={12} aria-hidden="true" />
+      {pending ? '正在清空…' : label}
+    </button>
   </div>
 }
 
@@ -179,23 +209,26 @@ const ProjectPage = (props: {
 }) => {
   const { revision, filter, resourceTypeFilter } = props
   const [result, setResult] = useState<(CaptureList & { filter: string; type: typeof resourceTypeFilter })>()
+  const listVersion = useRef(0)
+  const [listRefresh, setListRefresh] = useState(0)
   const [listError, setListError] = useState(false)
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
     let timer: number
+    const isCurrent = () => active && listRefresh === listVersion.current
     const refresh = async () => {
       try {
         const list = await window.netTrace.getCaptureList({ revision, filter, type: resourceTypeFilter })
-        if (active && list) {
+        if (isCurrent() && list) {
           setResult({ ...list, filter, type: resourceTypeFilter })
           setListError(false)
         }
       } catch {
-        if (active) setListError(true)
+        if (isCurrent()) setListError(true)
       } finally {
-        if (active) timer = window.setTimeout(() => void refresh(), CAPTURE_REFRESH_MS)
+        if (isCurrent()) timer = window.setTimeout(() => void refresh(), CAPTURE_REFRESH_MS)
       }
     }
     void refresh()
@@ -203,13 +236,35 @@ const ProjectPage = (props: {
       active = false
       window.clearTimeout(timer)
     }
-  }, [revision, filter, resourceTypeFilter])
+  }, [revision, filter, resourceTypeFilter, listRefresh])
+
+  const clearHistory = async () => {
+    if (!await window.netTrace.clearCaptureHistory(revision)) return false
+    listVersion.current += 1
+    setResult(undefined)
+    setListError(false)
+    setSelectedRecordId(null)
+    setListRefresh(listVersion.current)
+    return true
+  }
 
   const visibleRows = result?.filter === filter && result.type === resourceTypeFilter ? result.rows : []
   const total = result?.counts.all ?? 0
   return <div className="flex h-full min-h-0 flex-col px-5 py-5">
     <Card className="flex min-h-0 flex-1 !gap-0 !overflow-hidden !rounded-[9px] !border !border-[var(--border)] !bg-[#161c25d1]">
-      <div className="flex min-h-[50px] shrink-0 items-center justify-between gap-4 px-4 py-2"><div><h2 className="m-0 text-[11px] font-medium text-[#dce1e8]">网络请求</h2><p className="mt-1 text-[9px] text-[var(--subtle)]">共 {total} 条 · 当前展示 {visibleRows.length} 条</p></div><label className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border)] px-2 text-[var(--muted)]"><Search size={12} /><input className="w-40 bg-transparent text-[10px] outline-none placeholder:text-[var(--subtle)]" placeholder="筛选 URL 或方法" value={props.filter} onChange={(event) => props.setFilter(event.target.value)} /></label></div>
+      <div className="flex min-h-[50px] shrink-0 items-center justify-between gap-4 px-4 py-2">
+        <div>
+          <h2 className="m-0 text-[11px] font-medium text-[#dce1e8]">网络请求</h2>
+          <p className="mt-1 text-[9px] text-[var(--subtle)]">共 {total} 条 · 当前展示 {visibleRows.length} 条</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <ClearCaptureButton label="清空项目数据" onClear={clearHistory} />
+          <label className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border)] px-2 text-[var(--muted)]">
+            <Search size={12} />
+            <input className="w-40 bg-transparent text-[10px] outline-none placeholder:text-[var(--subtle)]" placeholder="筛选 URL 或方法" value={props.filter} onChange={(event) => props.setFilter(event.target.value)} />
+          </label>
+        </div>
+      </div>
       <div className="flex shrink-0 gap-1 overflow-x-auto border-y border-white/[.07] px-3 py-2">
         {(['all', ...CAPTURE_RESOURCE_TYPES] as const).map((type) => {
           const count = result?.counts[type] ?? 0
@@ -228,19 +283,22 @@ const ProjectPage = (props: {
 const CaptureDetailPanel = ({ revision, id, onClose }: { revision: number; id: string; onClose: () => void }) => {
   const [detail, setDetail] = useState<CaptureDetail | null>()
   const [loadError, setLoadError] = useState(false)
+  const detailVersion = useRef(0)
+  const [detailRefresh, setDetailRefresh] = useState(0)
 
   useEffect(() => {
     let active = true
     let timer: number
+    const isCurrent = () => active && detailRefresh === detailVersion.current
     const refresh = async () => {
       try {
         const next = await window.netTrace.getCaptureDetail(revision, id)
-        if (!active) return
+        if (!isCurrent()) return
         setDetail(next)
         setLoadError(false)
         if (next?.kind === 'socket') timer = window.setTimeout(() => void refresh(), CAPTURE_REFRESH_MS)
       } catch {
-        if (active) setLoadError(true)
+        if (isCurrent()) setLoadError(true)
       }
     }
     void refresh()
@@ -248,7 +306,15 @@ const CaptureDetailPanel = ({ revision, id, onClose }: { revision: number; id: s
       active = false
       window.clearTimeout(timer)
     }
-  }, [revision, id])
+  }, [revision, id, detailRefresh])
+
+  const clearMessages = async () => {
+    if (!await window.netTrace.clearSocketMessages(revision, id)) return false
+    detailVersion.current += 1
+    setDetail((current) => current?.kind === 'socket' ? { ...current, messages: [] } : current)
+    setDetailRefresh(detailVersion.current)
+    return true
+  }
 
   const record = detail?.record
   const isSocket = detail?.kind === 'socket'
@@ -267,12 +333,15 @@ const CaptureDetailPanel = ({ revision, id, onClose }: { revision: number; id: s
             <p className="text-[var(--muted)]">{loadError ? '无法加载详情' : detail === null ? '此记录已超出保留范围' : '正在加载详情…'}</p>
           ) : (
             <>
-              <div>
-                {!isSocket && <div className="mb-1 text-[var(--subtle)]">{record.method} · {record.status ?? 'ERR'} · {record.durationMs} ms</div>}
-                <code className="break-all text-[#8fd0b9]">{record.url}</code>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  {!isSocket && <div className="mb-1 text-[var(--subtle)]">{record.method} · {record.status ?? 'ERR'} · {record.durationMs} ms</div>}
+                  <code className="break-all text-[#8fd0b9]">{record.url}</code>
+                </div>
+                {isSocket && <ClearCaptureButton label="清空此连接的消息" onClear={clearMessages} />}
               </div>
               {detail?.kind === 'socket' ? (
-                <SocketMessages revision={revision} connectionId={id} messages={detail.messages} />
+                <SocketMessages key={detailRefresh} revision={revision} connectionId={id} messages={detail.messages} />
               ) : (
                 <>
                   <DetailValue title="请求头" value={record.requestHeaders} emptyLabel="没有请求头" />

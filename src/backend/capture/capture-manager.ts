@@ -170,6 +170,17 @@ export class CaptureManager {
     return revision === this.revision ? this.history.socketMessage(connectionId, messageId) : null
   }
 
+  clearHistory = (revision: number): boolean => {
+    if (!this.activeCwd || revision !== this.revision) return false
+    this.history.clear()
+    return true
+  }
+
+  clearSocketMessages = (revision: number, connectionId: string): boolean => {
+    if (!this.activeCwd || revision !== this.revision) return false
+    return this.history.clearSocketMessages(connectionId)
+  }
+
   subscribeStatus = (listener: (status: CaptureStatus) => void): (() => void) => {
     this.statusListeners.add(listener)
     return () => this.statusListeners.delete(listener)
