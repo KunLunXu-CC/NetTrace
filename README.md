@@ -58,7 +58,7 @@ nettrace run -- node server.js
 
 `nettrace run` 将命令的工作目录设为当前项目目录，保留项目的终端输出，并将采集记录发送到 NetTrace。按 Ctrl+C 会停止被监控的进程树并结束本次采集。也可以在 NetTrace 界面填写项目目录和启动命令，再点击“启动命令”。
 
-首次运行 `pnpm dev` 或 `pnpm build` 时，安装器会把 `nettrace` 放到 PATH 中可用的用户命令目录；macOS 优先使用 `~/Library/pnpm`，没有合适目录时会提示配置 PATH。安装器只更新由 NetTrace 自己创建的命令文件；如果 PATH 中已有其他同名 `nettrace`，安装会停止并提示冲突。新加入 PATH 的目录需要在终端配置中启用，并重新打开终端。开发命令安装失败时，也可以通过 `NETTRACE_CLI_BIN_DIR` 指定一个已加入 PATH 的可写目录。
+NetTrace 桌面端启动时会尝试将 `nettrace` 安装到常用的用户命令目录，退出时自动删除。若桌面端异常退出，命令文件可能残留到下次正常退出或手动删除。图形应用和终端的 PATH 可能不同；如果终端找不到命令，需要将安装目录加入终端 PATH 并重新打开终端。CLI 本身还需要终端能找到 Node.js。安装器只更新由 NetTrace 自己创建的命令文件；如果 PATH 中已有其他同名 `nettrace`，安装会停止并提示冲突。也可以通过 `NETTRACE_CLI_BIN_DIR` 指定一个已加入 PATH 的可写目录。
 
 确认命令已安装：
 
@@ -69,10 +69,10 @@ nettrace --help
 按需开启正文采集：
 
 ```bash
-nettrace run --capture-bodies -- pnpm dev
+nettrace run -- pnpm dev
 ```
 
-默认只采集请求和响应的元信息，不采集正文。正文采集开启后，常见凭证字段会脱敏，每个正文最多保留 128 KB；二进制响应不展开。包含 Cookie、Authorization、token、secret、password、API key 等关键词的请求头始终替换为 `[REDACTED]`。记录只保存在 NetTrace 进程内存中，最多保留 10,000 条，退出后清空。
+默认采集请求与响应头、正文和 Cookie 等原始值，不做凭证脱敏。正文最多保留 5 MB，二进制内容以 Base64 显示；可用 `nettrace run --no-capture-bodies -- pnpm dev` 关闭正文采集。记录只保存在 NetTrace 进程内存中，最多保留 10,000 条，退出后清空。
 
 ## 捕获范围
 
@@ -102,7 +102,7 @@ pnpm build
 - 已搭建 Electron 主进程、preload 与 React renderer。
 - 已配置严格 TypeScript、electron-vite 开发和构建命令。
 - 可从界面或 `nettrace run` 启动项目并实时查看支持范围内的 HTTP 请求和 WebSocket 帧。
-- 请求正文采集可选，默认关闭；凭证类头部默认脱敏。
+- 请求和响应正文默认采集；头部与正文保留原始值。
 
 ## 参与贡献
 

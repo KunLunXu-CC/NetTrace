@@ -2,16 +2,18 @@ export interface AppInfo {
   name: string
   version: string
   platform: string
+  cliPath?: string
+  cliError?: string
 }
 
 export const APP_INFO_CHANNEL = 'app:get-info'
 
 export interface AppBridge {
-  getInfo(): Promise<AppInfo>
-  getCaptureStatus(includeRecords?: boolean): Promise<CaptureStatus>
-  startCapture(options: CaptureStartOptions): Promise<{ pid: number; devtoolsPort: number }>
-  stopCapture(): Promise<void>
-  onCaptureRecord(listener: (record: CaptureRecord) => void): () => void
+  getInfo: () => Promise<AppInfo>
+  getCaptureStatus: (includeRecords?: boolean) => Promise<CaptureStatus>
+  startCapture: (options: CaptureStartOptions) => Promise<{ pid: number; devtoolsPort: number }>
+  stopCapture: () => Promise<void>
+  onCaptureRecord: (listener: (record: CaptureRecord) => void) => () => void
 }
 
 export interface CaptureStartOptions {
@@ -38,7 +40,11 @@ export interface CaptureRecord {
   durationMs: number
   error?: string
   source?: 'node' | 'chromium'
+  resourceType?: CaptureResourceType
+  projectPath?: string
 }
+
+export type CaptureResourceType = 'fetch-xhr' | 'document' | 'css' | 'js' | 'font' | 'image' | 'media' | 'manifest' | 'socket' | 'other'
 
 export interface CaptureStatus {
   running: boolean

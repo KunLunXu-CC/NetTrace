@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { CaptureStartOptions } from '../../shared/app-info'
 import { CaptureManager } from './capture-manager'
 
-export function getControlSocketPath(): string {
+export const getControlSocketPath = (): string => {
   const userId = typeof process.getuid === 'function' ? process.getuid() : process.env.USERNAME || 'user'
   return join(tmpdir(), `nettrace-control-${userId}.sock`)
 }
@@ -17,7 +17,7 @@ export class CaptureControlServer {
 
   constructor(private readonly captureManager: CaptureManager) {}
 
-  async start(): Promise<void> {
+  start = async (): Promise<void> => {
     if (this.server) return
     await removeStaleSocket(this.socketPath)
     const server = createServer((socket) => this.handleConnection(socket))
@@ -44,7 +44,7 @@ export class CaptureControlServer {
     this.ownsSocket = true
   }
 
-  async stop(): Promise<void> {
+  stop = async (): Promise<void> => {
     if (this.server) {
       const server = this.server
       this.server = null
@@ -54,7 +54,7 @@ export class CaptureControlServer {
     this.ownsSocket = false
   }
 
-  private handleConnection(socket: Socket): void {
+  private handleConnection = (socket: Socket): void => {
     socket.setEncoding('utf8')
     let buffer = ''
     let started = false
@@ -130,14 +130,14 @@ export class CaptureControlServer {
     })
   }
 
-  private async startSession(
+  private startSession = async (
     options: CaptureStartOptions | undefined,
     send: (message: Record<string, unknown>) => void,
     detach: () => void,
     isConnected: () => boolean,
     setUnsubscribers: (unsubscribe: { output: () => void; exit: () => void }) => void,
     markFinished: () => void,
-  ): Promise<void> {
+  ): Promise<void> => {
     if (!options) {
       markFinished()
       send({ type: 'error', message: '缺少启动参数' })
@@ -171,7 +171,7 @@ export class CaptureControlServer {
   }
 }
 
-async function removeStaleSocket(path: string): Promise<void> {
+const removeStaleSocket = async (path: string): Promise<void> => {
   if (!existsSync(path)) return
   await new Promise<void>((resolvePromise, reject) => {
     const probe = createConnection(path)

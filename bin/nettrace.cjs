@@ -6,26 +6,28 @@ const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { StringDecoder } = require('node:string_decoder')
 
-function usage() {
+const usage = () => {
   process.stdout.write([
     'Usage:',
-    '  nettrace run [--capture-bodies] -- <command> [args...]',
+    '  nettrace run [--no-capture-bodies] -- <command> [args...]',
     '',
     'Examples:',
     '  nettrace run -- pnpm dev',
     '  nettrace run -- npm run dev',
-    '  nettrace run --capture-bodies -- node server.js',
+    '  nettrace run -- node server.js',
     '',
     'The command runs in the current directory. Start the NetTrace desktop app first.',
   ].join('\n') + '\n')
 }
 
-function parseArguments(args) {
+const parseArguments = (args) => {
   if (args.length === 0 || args[0] === '--help' || args[0] === '-h') return { help: true }
   if (args.shift() !== 'run') return { error: '未知子命令。当前支持 `nettrace run`。' }
-  let captureBodies = false
-  if (args[0] === '--capture-bodies') {
-    captureBodies = true
+  let captureBodies = true
+  if (args[0] === '--no-capture-bodies') {
+    captureBodies = false
+    args.shift()
+  } else if (args[0] === '--capture-bodies') {
     args.shift()
   }
   if (args[0] === '--') args.shift()
@@ -57,7 +59,7 @@ let finished = false
 let requestedSignal = null
 let stopTimer
 
-function finish(code) {
+const finish = (code) => {
   if (finished) return
   finished = true
   if (stopTimer) clearTimeout(stopTimer)
@@ -69,7 +71,7 @@ function finish(code) {
   socket.end()
 }
 
-function requestStop(signal) {
+const requestStop = (signal) => {
   if (finished || requestedSignal) return
   requestedSignal = signal
   if (!started) {

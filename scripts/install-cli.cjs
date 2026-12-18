@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 'use strict'
 
-const { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs')
+const { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } = require('node:fs')
 const { delimiter, dirname, join, resolve } = require('node:path')
 const { homedir } = require('node:os')
 
 const MANAGED_MARKER = 'Managed by NetTrace CLI installer'
 
-function installCliCommand(sourcePath) {
+const installCliCommand = (sourcePath) => {
   const source = resolve(sourcePath)
   if (!statSync(source, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`CLI bundle is missing: ${source}`)
@@ -25,7 +25,7 @@ function installCliCommand(sourcePath) {
   let command
   if (process.platform === 'win32') {
     cliPath = join(binDirectory, 'nettrace-cli.cjs')
-    copyFileSync(source, cliPath)
+    writeFileSync(cliPath, addManagedMarker(readFileSync(source, 'utf8')), { mode: 0o755 })
     command = `@echo off\r\nREM ${MANAGED_MARKER}\r\nnode "%~dp0nettrace-cli.cjs" %*\r\n`
   } else {
     command = addManagedMarker(readFileSync(source, 'utf8'))
@@ -42,43 +42,49 @@ function installCliCommand(sourcePath) {
   return commandPath
 }
 
-function findBinDirectory() {
+const removeCliCommand = (commandPath) => {
+  if (!commandPath) return false
+  const command = resolve(commandPath)
+  const contents = readFileSyncIfPresent(command)
+  if (!contents?.includes(MANAGED_MARKER)) return false
+  unlinkSync(command)
+  if (process.platform === 'win32') {
+    const cliPath = join(dirname(command), 'nettrace-cli.cjs')
+    if (readFileSyncIfPresent(cliPath)?.includes(MANAGED_MARKER)) unlinkSync(cliPath)
+  }
+  return true
+}
+
+const findBinDirectory = () => {
   const home = resolve(homedir())
   const pathDirectories = (process.env.PATH || '').split(delimiter).filter(Boolean).map((directory) => resolve(directory))
   if (process.env.NETTRACE_CLI_BIN_DIR) return resolve(process.env.NETTRACE_CLI_BIN_DIR)
   const defaults = process.platform === 'darwin'
-    ? [join(home, 'Library', 'pnpm'), join(home, '.local', 'bin')]
+    ? [join(home, '.local', 'bin'), join(home, 'Library', 'pnpm')]
     : process.platform === 'win32'
       ? [process.env.APPDATA && join(process.env.APPDATA, 'npm')].filter(Boolean)
       : [join(home, '.local', 'bin')]
   const commandName = process.platform === 'win32' ? 'nettrace.cmd' : 'nettrace'
   for (const directory of pathDirectories) {
+    if (directory.split(/[\\/]/).includes('node_modules')) continue
     const commandPath = join(directory, commandName)
     if (!existsSync(commandPath)) continue
     const existing = readFileSyncIfPresent(commandPath)
     if (existing?.includes(MANAGED_MARKER)) return directory
     throw new Error(`Cannot install the CLI because another command already exists on PATH: ${commandPath}`)
   }
-
-  for (const directory of pathDirectories) {
-    if (directory !== home && !directory.startsWith(`${home}/`)) continue
-    try {
-      accessSync(directory, constants.W_OK)
-    } catch {
-      // Continue to another user-owned PATH directory.
-      continue
-    }
-    return directory
+  // npm injects project-specific node_modules/.bin directories into PATH.
+  // Restrict automatic installation to stable, conventional user bin directories.
+  const candidates = defaults.filter(Boolean)
+  const ordered = [...candidates.filter((directory) => pathDirectories.includes(directory)), ...candidates.filter((directory) => !pathDirectories.includes(directory))]
+  for (const directory of ordered) {
+    const existing = readFileSyncIfPresent(join(directory, commandName))
+    if (!existing || existing.includes(MANAGED_MARKER)) return directory
   }
-  for (const directory of defaults) {
-    if (!directory) continue
-    if (existsSync(join(directory, commandName))) continue
-    return directory
-  }
-  throw new Error('No writable user bin directory is available. Configure NETTRACE_CLI_BIN_DIR and add it to PATH.')
+  throw new Error('The standard user command directories contain another nettrace command. Configure NETTRACE_CLI_BIN_DIR to use a different directory.')
 }
 
-function readFileSyncIfPresent(path) {
+const readFileSyncIfPresent = (path) => {
   try {
     return readFileSync(path, 'utf8')
   } catch {
@@ -86,7 +92,7 @@ function readFileSyncIfPresent(path) {
   }
 }
 
-function addManagedMarker(source) {
+const addManagedMarker = (source) => {
   const shebangEnd = source.indexOf('\n')
   if (!source.startsWith('#!') || shebangEnd < 0) return `#!/usr/bin/env node\n// ${MANAGED_MARKER}\n${source}`
   return `${source.slice(0, shebangEnd + 1)}// ${MANAGED_MARKER}\n${source.slice(shebangEnd + 1)}`
@@ -112,3 +118,4 @@ if (require.main === module) {
 }
 
 module.exports = { installCliCommand }
+module.exports.removeCliCommand = removeCliCommand

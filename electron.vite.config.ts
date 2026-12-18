@@ -4,7 +4,7 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 
-function copyCaptureHook() {
+const copyCaptureHook = () => {
   const copyAssets = () => {
     const target = resolve('out/main/capture')
     mkdirSync(target, { recursive: true })
@@ -13,11 +13,12 @@ function copyCaptureHook() {
     mkdirSync(cliTarget, { recursive: true })
     copyFileSync(resolve('bin/nettrace.cjs'), resolve(cliTarget, 'nettrace.cjs'))
     copyFileSync(resolve('scripts/install-cli.cjs'), resolve(target, 'cli-installer.cjs'))
+    copyFileSync(resolve('resources/nettrace.png'), resolve('out/main/nettrace.png'))
   }
 
   return {
     name: 'copy-capture-hook',
-    writeBundle() {
+    writeBundle: () => {
       copyAssets()
     },
   }

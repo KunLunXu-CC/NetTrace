@@ -26,7 +26,7 @@ export class CaptureManager {
   private starting = false
   private startGeneration = 0
 
-  async start(options: CaptureStartOptions): Promise<{ pid: number; devtoolsPort: number }> {
+  start = async (options: CaptureStartOptions): Promise<{ pid: number; devtoolsPort: number }> => {
     if (this.child || this.starting) throw new Error('已有捕获会话正在运行或启动中')
     this.starting = true
     try {
@@ -36,7 +36,7 @@ export class CaptureManager {
     }
   }
 
-  private async startProcess(options: CaptureStartOptions): Promise<{ pid: number; devtoolsPort: number }> {
+  private startProcess = async (options: CaptureStartOptions): Promise<{ pid: number; devtoolsPort: number }> => {
     const generation = this.startGeneration
     const cwd = resolve(options.cwd.trim())
     const command = options.command.trim()
@@ -78,7 +78,6 @@ export class CaptureManager {
     env.NETTRACE_CAPTURE_CDP_PORT = String(devtoolsPort)
     this.devtoolsPort = devtoolsPort
 
-    this.records = []
     this.activeCwd = cwd
     this.activeCommand = [command, ...(options.args ?? [])].join(' ')
     this.activeCaptureBodies = options.captureBodies
@@ -124,7 +123,7 @@ export class CaptureManager {
     return { pid: child.pid ?? 0, devtoolsPort }
   }
 
-  async stop(): Promise<void> {
+  stop = async (): Promise<void> => {
     this.startGeneration += 1
     const child = this.child
     if (child) {
@@ -160,7 +159,7 @@ export class CaptureManager {
     this.cdpCapture = null
   }
 
-  getStatus(includeRecords = true): CaptureStatus {
+  getStatus = (includeRecords = true): CaptureStatus => {
     return {
       running: Boolean(this.child),
       pid: this.child?.pid,
@@ -172,27 +171,27 @@ export class CaptureManager {
     }
   }
 
-  subscribe(listener: (record: CaptureRecord) => void): () => void {
+  subscribe = (listener: (record: CaptureRecord) => void): (() => void) => {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
 
-  subscribeOutput(listener: (stream: 'stdout' | 'stderr', chunk: Buffer) => void): () => void {
+  subscribeOutput = (listener: (stream: 'stdout' | 'stderr', chunk: Buffer) => void): (() => void) => {
     this.outputListeners.add(listener)
     return () => this.outputListeners.delete(listener)
   }
 
-  subscribeExit(listener: (code: number | null, signal: NodeJS.Signals | null) => void): () => void {
+  subscribeExit = (listener: (code: number | null, signal: NodeJS.Signals | null) => void): (() => void) => {
     this.exitListeners.add(listener)
     return () => this.exitListeners.delete(listener)
   }
 
-  private acceptRecord(socket: Socket): void {
+  private acceptRecord = (socket: Socket): void => {
     let buffer = ''
     socket.setEncoding('utf8')
     socket.on('data', (chunk: string) => {
       buffer += chunk
-      if (buffer.length > 1024 * 1024) {
+      if (buffer.length > 16 * 1024 * 1024) {
         socket.destroy()
         return
       }
@@ -213,20 +212,21 @@ export class CaptureManager {
     })
   }
 
-  private publish(record: CaptureRecord): void {
+  private publish = (record: CaptureRecord): void => {
+    record.projectPath ??= this.activeCwd
     this.records.push(record)
     if (this.records.length > MAX_RECORDS) this.records.splice(0, this.records.length - MAX_RECORDS)
     for (const listener of this.listeners) listener(record)
   }
 
-  private publishOutput(stream: 'stdout' | 'stderr', chunk: Buffer): void {
+  private publishOutput = (stream: 'stdout' | 'stderr', chunk: Buffer): void => {
     for (const listener of this.outputListeners) listener(stream, chunk)
     if (this.outputListeners.size > 0) return
     const output = stream === 'stdout' ? process.stdout : process.stderr
     output.write(chunk)
   }
 
-  private async closeServer(): Promise<void> {
+  private closeServer = async (): Promise<void> => {
     if (this.server) {
       const server = this.server
       this.server = null
@@ -239,7 +239,7 @@ export class CaptureManager {
   }
 }
 
-function signalProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
+const signalProcessTree = (child: ChildProcess, signal: NodeJS.Signals): void => {
   if (!child.pid) return
   if (process.platform === 'win32') {
     const killer = spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' })
@@ -253,7 +253,7 @@ function signalProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-async function findFreePort(): Promise<number> {
+const findFreePort = async (): Promise<number> => {
   const server = createServer()
   await new Promise<void>((resolvePromise, reject) => {
     server.once('error', reject)

@@ -1,24 +1,39 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, nativeImage } from 'electron'
 import { join } from 'node:path'
 import { CaptureManager } from './capture/capture-manager'
 import { CaptureControlServer } from './capture/control-server'
 import { APP_INFO_CHANNEL, CAPTURE_RECORD_CHANNEL, CAPTURE_START_CHANNEL, CAPTURE_STATUS_CHANNEL, CAPTURE_STOP_CHANNEL, type AppInfo, type CaptureStartOptions } from '../shared/app-info'
 
 const currentDir = __dirname
-const { installCliCommand } = require('./capture/cli-installer.cjs') as { installCliCommand: (sourcePath: string) => string }
+app.setName('NetTrace')
+const { installCliCommand, removeCliCommand } = require('./capture/cli-installer.cjs') as {
+  installCliCommand: (sourcePath: string) => string
+  removeCliCommand: (commandPath: string | undefined) => boolean
+}
 let mainWindow: BrowserWindow | null = null
 let waitingForCaptureCleanup = false
+let cliPath: string | undefined
+let cliError: string | undefined
 const captureManager = new CaptureManager()
 const captureControlServer = new CaptureControlServer(captureManager)
 
-function createWindow(): void {
+const createWindow = (): void => {
+  const isMacOS = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
+    ...(isMacOS ? {
+      titleBarStyle: 'hidden' as const,
+      trafficLightPosition: { x: 16, y: 16 },
+      transparent: true,
+      hasShadow: false,
+      roundedCorners: true,
+    } : {}),
     width: 1280,
     height: 820,
     minWidth: 900,
     minHeight: 600,
-    title: 'NetTrace',
-    backgroundColor: '#10141b',
+    title: '',
+    icon: join(currentDir, 'nettrace.png'),
+    backgroundColor: isMacOS ? '#00000000' : '#10141b',
     webPreferences: {
       preload: join(currentDir, '../preload/index.js'),
       contextIsolation: true,
@@ -42,6 +57,8 @@ ipcMain.handle(APP_INFO_CHANNEL, (): AppInfo => ({
   name: app.getName(),
   version: app.getVersion(),
   platform: process.platform,
+  cliPath,
+  cliError,
 }))
 
 ipcMain.handle(CAPTURE_STATUS_CHANNEL, (_event, includeRecords?: boolean) => captureManager.getStatus(includeRecords !== false))
@@ -52,10 +69,14 @@ captureManager.subscribe((record) => {
 })
 
 app.whenReady().then(async () => {
+  if (process.platform === 'darwin' && app.dock) {
+    app.dock.setIcon(nativeImage.createFromPath(join(currentDir, 'nettrace.png')))
+  }
   try {
-    const commandPath = installCliCommand(join(currentDir, 'capture/cli/nettrace.cjs'))
-    console.info(`[NetTrace] CLI command ready: ${commandPath}`)
+    cliPath = installCliCommand(join(currentDir, 'capture/cli/nettrace.cjs'))
+    console.info(`[NetTrace] CLI command installed: ${cliPath}`)
   } catch (error) {
+    cliError = error instanceof Error ? error.message : String(error)
     console.warn('[NetTrace] CLI command installation failed:', error)
   }
   try {
@@ -80,5 +101,15 @@ app.on('before-quit', (event) => {
   if (waitingForCaptureCleanup) return
   event.preventDefault()
   waitingForCaptureCleanup = true
-  void captureManager.stop().then(() => captureControlServer.stop()).finally(() => app.quit())
+  void captureManager.stop()
+    .then(() => captureControlServer.stop())
+    .catch((error: unknown) => console.error('[NetTrace] Failed to stop capture services:', error))
+    .finally(() => {
+      try {
+        if (removeCliCommand(cliPath)) console.info(`[NetTrace] CLI command removed: ${cliPath}`)
+      } catch (error) {
+        console.error('[NetTrace] Failed to remove CLI command:', error)
+      }
+      app.quit()
+    })
 })

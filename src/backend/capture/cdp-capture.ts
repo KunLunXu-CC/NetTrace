@@ -19,37 +19,16 @@ interface CdpMessage {
   result?: Record<string, unknown>
 }
 
-const MAX_BODY_BYTES = 128 * 1024
-const MAX_TOTAL_BUFFER_BYTES = 10 * 1024 * 1024
-const REDACTED_HEADERS = /(authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|token|secret|password)/i
+const MAX_BODY_BYTES = 5 * 1024 * 1024
+const MAX_TOTAL_BUFFER_BYTES = 100 * 1024 * 1024
 
-function sanitizeHeaders(input: Record<string, unknown> | undefined): Record<string, string> {
+const sanitizeHeaders = (input: Record<string, unknown> | undefined): Record<string, string> => {
   const headers: Record<string, string> = {}
   for (const [key, raw] of Object.entries(input ?? {})) {
     const value = Array.isArray(raw) ? raw.join(', ') : String(raw)
-    headers[key.toLowerCase()] = REDACTED_HEADERS.test(key) ? '[REDACTED]' : redactBody(value)
+    headers[key.toLowerCase()] = value
   }
   return headers
-}
-
-function redactBody(value: string, includeQuery = false): string {
-  let sanitized = value
-  try {
-    const url = new URL(value)
-    url.username = ''
-    url.password = ''
-    if (includeQuery) {
-      for (const key of [...url.searchParams.keys()]) {
-        if (/(token|secret|password|api[_-]?key|credential|auth)/i.test(key)) url.searchParams.set(key, '[REDACTED]')
-      }
-    }
-    sanitized = url.toString()
-  } catch {
-    // A body string is not a URL; continue with key based secret scrubbing.
-  }
-  return sanitized
-    .replace(/("(?:access[_-]?token|refresh[_-]?token|token|secret|password|api[_-]?key|credential|auth)"\s*:\s*")[^"]*/gi, '$1[REDACTED]')
-    .replace(/((?:access[_-]?token|refresh[_-]?token|token|secret|password|api[_-]?key|credential|auth)\s*[=:]\s*)[^&\s,]+/gi, '$1[REDACTED]')
 }
 
 export class CdpCapture {
@@ -58,6 +37,8 @@ export class CdpCapture {
   private readonly records = new Map<string, CapturedRequestState>()
   private readonly webSocketUrls = new Map<string, string>()
   private readonly commands = new Map<string, Map<number, (result: Record<string, unknown>) => void>>()
+  private readonly extraHeaders = new Map<string, Record<string, unknown>>()
+  private readonly extraResponseHeaders = new Map<string, Record<string, unknown>>()
   private nextCommandId = 0
 
   constructor(
@@ -66,23 +47,25 @@ export class CdpCapture {
     private readonly port = 9230,
   ) {}
 
-  start(): void {
+  start = (): void => {
     if (this.timer) return
     void this.discoverTargets()
     this.timer = setInterval(() => void this.discoverTargets(), 1000)
     this.timer.unref?.()
   }
 
-  stop(): void {
+  stop = (): void => {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
     for (const socket of this.sockets.values()) socket.close()
     this.sockets.clear()
     this.records.clear()
     this.webSocketUrls.clear()
+    this.extraHeaders.clear()
+    this.extraResponseHeaders.clear()
   }
 
-  private async discoverTargets(): Promise<void> {
+  private discoverTargets = async (): Promise<void> => {
     try {
       const response = await fetch(`http://127.0.0.1:${this.port}/json/list`, { signal: AbortSignal.timeout(800) })
       if (!response.ok) return
@@ -96,7 +79,7 @@ export class CdpCapture {
     }
   }
 
-  private attachTarget(target: DevToolsTarget): void {
+  private attachTarget = (target: DevToolsTarget): void => {
     const socket = new WebSocket(target.webSocketDebuggerUrl!)
     this.sockets.set(target.id, socket)
     socket.addEventListener('open', () => this.send(socket, 'Network.enable', {
@@ -119,7 +102,7 @@ export class CdpCapture {
     })
   }
 
-  private send(socket: WebSocket, method: string, params?: Record<string, unknown>, callback?: (result: Record<string, unknown>) => void): void {
+  private send = (socket: WebSocket, method: string, params?: Record<string, unknown>, callback?: (result: Record<string, unknown>) => void): void => {
     const id = ++this.nextCommandId
     if (callback) {
       const socketKey = this.socketKey(socket)
@@ -133,20 +116,22 @@ export class CdpCapture {
     socket.send(JSON.stringify({ id, method, ...(params ? { params } : {}) }))
   }
 
-  private socketKey(socket: WebSocket): string {
+  private socketKey = (socket: WebSocket): string => {
     for (const [targetId, targetSocket] of this.sockets) if (targetSocket === socket) return targetId
     return 'unknown'
   }
 
-  private forgetTarget(targetId: string): void {
+  private forgetTarget = (targetId: string): void => {
     this.sockets.delete(targetId)
     this.commands.delete(targetId)
     const prefix = `${targetId}:`
     for (const requestKey of this.records.keys()) if (requestKey.startsWith(prefix)) this.records.delete(requestKey)
     for (const requestKey of this.webSocketUrls.keys()) if (requestKey.startsWith(prefix)) this.webSocketUrls.delete(requestKey)
+    for (const requestKey of this.extraHeaders.keys()) if (requestKey.startsWith(prefix)) this.extraHeaders.delete(requestKey)
+    for (const requestKey of this.extraResponseHeaders.keys()) if (requestKey.startsWith(prefix)) this.extraResponseHeaders.delete(requestKey)
   }
 
-  private handleMessage(socket: WebSocket, message: CdpMessage): void {
+  private handleMessage = (socket: WebSocket, message: CdpMessage): void => {
     if (message.id) {
       const callbacks = this.commands.get(this.socketKey(socket))
       const callback = callbacks?.get(message.id)
@@ -175,13 +160,14 @@ export class CdpCapture {
           timestamp: new Date().toISOString(),
           processId: 0,
           source: 'chromium',
+          resourceType: 'socket',
           method: message.method.endsWith('Sent') ? 'WS →' : 'WS ←',
-          url: redactBody(url, true),
+          url,
           requestHeaders: {},
           requestBody: this.captureBodies
             ? Number(response?.opcode) === 2
               ? '[binary WebSocket frame]'
-              : redactBody(String(payload)).slice(0, MAX_BODY_BYTES)
+              : String(payload).slice(0, MAX_BODY_BYTES)
             : undefined,
           durationMs: 0,
         })
@@ -190,29 +176,56 @@ export class CdpCapture {
     }
     if (!requestId) return
 
+    if (message.method === 'Network.requestWillBeSentExtraInfo') {
+      const headers = params.headers as Record<string, unknown> | undefined
+      if (headers) {
+        const state = this.records.get(requestKey)
+        if (state) state.record.requestHeaders = sanitizeHeaders(headers)
+        else this.extraHeaders.set(requestKey, headers)
+      }
+      return
+    }
+    if (message.method === 'Network.responseReceivedExtraInfo') {
+      const headers = params.headers as Record<string, unknown> | undefined
+      if (headers) {
+        const state = this.records.get(requestKey)
+        if (state) state.record.responseHeaders = sanitizeHeaders(headers)
+        else this.extraResponseHeaders.set(requestKey, headers)
+      }
+      return
+    }
+
     if (message.method === 'Network.requestWillBeSent') {
       const request = params.request as Record<string, unknown>
-      const headers = sanitizeHeaders(request.headers as Record<string, unknown>)
-      const url = redactBody(String(request.url ?? ''), true)
+      const headers = sanitizeHeaders((this.extraHeaders.get(requestKey) ?? request.headers) as Record<string, unknown>)
+      this.extraHeaders.delete(requestKey)
+      const url = String(request.url ?? '')
       const record: CaptureRecord = {
         id: `cdp-${requestKey}`,
         timestamp: new Date().toISOString(),
         processId: 0,
         source: 'chromium',
+        resourceType: mapResourceType(String(params.type ?? 'Other')),
         method: String(request.method ?? 'GET'),
         url,
         requestHeaders: headers,
-        requestBody: this.captureBodies && typeof request.postData === 'string' ? redactBody(request.postData).slice(0, MAX_BODY_BYTES) : undefined,
+        requestBody: this.captureBodies && typeof request.postData === 'string' ? request.postData.slice(0, MAX_BODY_BYTES) : undefined,
         durationMs: 0,
       }
       this.records.set(requestKey, { record, startedAt: performance.now() })
+      if (request.hasPostData === true && typeof request.postData !== 'string') {
+        this.send(socket, 'Network.getRequestPostData', { requestId }, (result) => {
+          if (typeof result.postData === 'string') record.requestBody = result.postData.slice(0, MAX_BODY_BYTES)
+        })
+      }
     } else if (message.method === 'Network.responseReceived') {
       const state = this.records.get(requestKey)
       if (!state) return
       const response = params.response as Record<string, unknown>
       state.record.status = Number(response.status)
-      state.record.responseHeaders = sanitizeHeaders(response.headers as Record<string, unknown>)
-      state.record.url = redactBody(String(response.url ?? state.record.url), true)
+      state.record.responseHeaders = sanitizeHeaders((this.extraResponseHeaders.get(requestKey) ?? response.headers) as Record<string, unknown>)
+      this.extraResponseHeaders.delete(requestKey)
+      state.record.url = String(response.url ?? state.record.url)
     } else if (message.method === 'Network.loadingFailed') {
       const state = this.records.get(requestKey)
       if (!state) return
@@ -227,16 +240,12 @@ export class CdpCapture {
       this.records.delete(requestKey)
       if (this.captureBodies) {
         const encodedDataLength = Number(params.encodedDataLength)
-        if (Number.isFinite(encodedDataLength) && encodedDataLength > MAX_BODY_BYTES) {
-          state.record.responseBody = '[response body omitted: exceeds 128 KB]'
-          this.onRecord(state.record)
-          return
-        }
         this.send(socket, 'Network.getResponseBody', { requestId }, (result) => {
           const rawBody = String(result.body ?? '')
           state.record.responseBody = result.base64Encoded === true
-            ? '[binary response]'
-            : redactBody(rawBody).slice(0, MAX_BODY_BYTES)
+            ? `base64:${rawBody}`
+            : rawBody.slice(0, MAX_BODY_BYTES)
+          if (Number.isFinite(encodedDataLength) && encodedDataLength > MAX_BODY_BYTES) state.record.responseBody += '\n[响应正文仅保留前 5 MB]'
           this.onRecord(state.record)
         })
       } else {
@@ -244,4 +253,14 @@ export class CdpCapture {
       }
     }
   }
+}
+
+const mapResourceType = (type: string): NonNullable<CaptureRecord['resourceType']> => {
+  const normalized = type.toLowerCase()
+  if (normalized === 'document' || normalized === 'stylesheet' || normalized === 'script' || normalized === 'font' || normalized === 'image' || normalized === 'media' || normalized === 'manifest' || normalized === 'websocket' || normalized === 'eventsource') {
+    const types = { document: 'document', stylesheet: 'css', script: 'js', font: 'font', image: 'image', media: 'media', manifest: 'manifest', websocket: 'socket', eventsource: 'socket' } as const
+    return types[normalized]
+  }
+  if (normalized === 'xhr' || normalized === 'fetch' || normalized === 'preflight') return 'fetch-xhr'
+  return 'other'
 }

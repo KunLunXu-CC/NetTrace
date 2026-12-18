@@ -10,36 +10,36 @@ const captureSocketPath = process.env.NETTRACE_CAPTURE_SOCKET
 if (captureSocketPath && !process.versions.electron) {
   const originalSpawn = childProcess.spawn
   childProcess.spawn = function netTraceSpawn(command, args, options) {
-    const cdpPort = String(process.env.NETTRACE_CAPTURE_CDP_PORT || '9230')
-    const commandName = String(command)
-    if (!Array.isArray(args)) return originalSpawn.apply(this, arguments)
-    const launchArgs = [...args]
-    const isOpenLauncher = /(^|\/)open$/i.test(commandName) && launchArgs.includes('--args')
-    const isElectronExecutable = /(^|\/)electron(?:\.cmd)?$/i.test(commandName)
-    if (isOpenLauncher) {
-      const argsIndex = launchArgs.indexOf('--args')
-      const appArgs = []
-      const originalAppArgs = launchArgs.slice(argsIndex + 1)
-      for (let index = 0; index < originalAppArgs.length; index++) {
-        const arg = String(originalAppArgs[index])
-        if (arg === '--remote-debugging-port') {
-          index++
-          continue
+      const cdpPort = String(process.env.NETTRACE_CAPTURE_CDP_PORT || '9230')
+      const commandName = String(command)
+      if (!Array.isArray(args)) return originalSpawn.apply(this, arguments)
+      const launchArgs = [...args]
+      const isOpenLauncher = /(^|\/)open$/i.test(commandName) && launchArgs.includes('--args')
+      const isElectronExecutable = /(^|\/)electron(?:\.cmd)?$/i.test(commandName)
+      if (isOpenLauncher) {
+        const argsIndex = launchArgs.indexOf('--args')
+        const appArgs = []
+        const originalAppArgs = launchArgs.slice(argsIndex + 1)
+        for (let index = 0; index < originalAppArgs.length; index++) {
+          const arg = String(originalAppArgs[index])
+          if (arg === '--remote-debugging-port') {
+            index++
+            continue
+          }
+          if (arg.startsWith('--remote-debugging-port=')) continue
+          appArgs.push(originalAppArgs[index])
         }
-        if (arg.startsWith('--remote-debugging-port=')) continue
-        appArgs.push(originalAppArgs[index])
+        launchArgs.splice(argsIndex + 1, launchArgs.length - argsIndex - 1, `--remote-debugging-port=${cdpPort}`, ...appArgs)
+      } else if (isElectronExecutable) {
+        for (let index = launchArgs.length - 1; index >= 0; index--) {
+          if (String(launchArgs[index]).startsWith('--remote-debugging-port=')) launchArgs.splice(index, 1)
+          else if (launchArgs[index] === '--remote-debugging-port') launchArgs.splice(index, 2)
+        }
+        launchArgs.unshift(`--remote-debugging-port=${cdpPort}`)
+      } else {
+        return originalSpawn.apply(this, arguments)
       }
-      launchArgs.splice(argsIndex + 1, launchArgs.length - argsIndex - 1, `--remote-debugging-port=${cdpPort}`, ...appArgs)
-    } else if (isElectronExecutable) {
-      for (let index = launchArgs.length - 1; index >= 0; index--) {
-        if (String(launchArgs[index]).startsWith('--remote-debugging-port=')) launchArgs.splice(index, 1)
-        else if (launchArgs[index] === '--remote-debugging-port') launchArgs.splice(index, 2)
-      }
-      launchArgs.unshift(`--remote-debugging-port=${cdpPort}`)
-    } else {
-      return originalSpawn.apply(this, arguments)
-    }
-    return originalSpawn.call(this, command, launchArgs, options)
+      return originalSpawn.call(this, command, launchArgs, options)
   }
   // ESM named imports from Node built-ins need this sync to observe the patched spawn export.
   require('node:module').syncBuiltinESMExports()
@@ -47,29 +47,16 @@ if (captureSocketPath && !process.versions.electron) {
 
 if (captureSocketPath) {
   const socketPath = process.env.NETTRACE_CAPTURE_SOCKET
-  const captureBodies = process.env.NETTRACE_CAPTURE_BODIES === '1'
-  const maxBodyBytes = 128 * 1024
-  const secretHeader = /(authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|token|secret|password)/i
+  const captureBodies = process.env.NETTRACE_CAPTURE_BODIES !== '0'
+  const maxBodyBytes = 5 * 1024 * 1024
 
-  function redactValue(value) {
-    const input = String(value).replace(/((?:access[_-]?token|refresh[_-]?token|token|secret|password|api[_-]?key|credential|auth)\s*["']?\s*[:=]\s*["']?)[^&\s,"'}]+/gi, '$1[REDACTED]')
-    try {
-      const url = new URL(input)
-      url.username = ''
-      url.password = ''
-      return url.toString()
-    } catch {
-      return input
-    }
-  }
-
-  function stringifyHeaders(headers) {
+  const stringifyHeaders = (headers) => {
     const result = {}
     if (!headers) return result
     if (Array.isArray(headers)) {
       for (let index = 0; index + 1 < headers.length; index += 2) {
         const key = String(headers[index]).toLowerCase()
-        const value = secretHeader.test(key) ? '[REDACTED]' : redactValue(headers[index + 1])
+        const value = String(headers[index + 1])
         result[key] = result[key] ? `${result[key]}, ${value}` : value
       }
       return result
@@ -77,31 +64,34 @@ if (captureSocketPath) {
     for (const [key, value] of Object.entries(headers)) {
       const normalizedKey = key.toLowerCase()
       const headerValue = Array.isArray(value) ? value.join(', ') : String(value)
-      result[normalizedKey] = secretHeader.test(normalizedKey) ? '[REDACTED]' : redactValue(headerValue)
+      result[normalizedKey] = headerValue
     }
     return result
   }
 
-  function serializeBody(chunks) {
+  const serializeBody = (chunks) => {
     if (!captureBodies || chunks.length === 0) return undefined
     const body = Buffer.concat(chunks).subarray(0, maxBodyBytes)
-    return redactValue(body.toString('utf8'))
+    return body.toString('utf8')
   }
 
-  function isTextContentType(value) {
+  const isTextContentType = (value) => {
     const contentType = String(value || '').toLowerCase()
     return !contentType || contentType.startsWith('text/') || /^application\/(json|[^;]+\+json|xml|[^;]+\+xml|javascript|x-www-form-urlencoded)(?:;|$)/.test(contentType)
   }
 
-  function serializeRequestBody(chunks, headers) {
+  const serializeRequestBody = (chunks, headers) => {
+    if (!captureBodies || chunks.length === 0) return undefined
     const contentType = String(headers?.['content-type'] || '')
-    if (/^(multipart\/form-data|application\/octet-stream|image\/|audio\/|video\/)/i.test(contentType)) return '[binary request body]'
+    if (/^(multipart\/form-data|application\/octet-stream|image\/|audio\/|video\/)/i.test(contentType)) {
+      return `base64:${Buffer.concat(chunks).toString('base64')}`
+    }
     return serializeBody(chunks)
   }
 
-  function serializeResponseBody(chunks, headers) {
+  const serializeResponseBody = (chunks, headers) => {
     if (!captureBodies || chunks.length === 0) return undefined
-    if (!isTextContentType(headers?.['content-type'])) return '[binary response]'
+    if (!isTextContentType(headers?.['content-type'])) return `base64:${Buffer.concat(chunks).toString('base64')}`
     let body = Buffer.concat(chunks).subarray(0, maxBodyBytes)
     const encoding = String(headers?.['content-encoding'] || '').toLowerCase().trim()
     if (encoding && encoding !== 'identity') {
@@ -112,13 +102,14 @@ if (captureSocketPath) {
         else if (encoding === 'br') body = zlib.brotliDecompressSync(body, { maxOutputLength: maxBodyBytes })
         else return `[compressed response omitted (${encoding})]`
       } catch {
-        return `[compressed response omitted (${encoding}; decode failed or expanded beyond 128 KB)]`
+        return `[compressed response omitted (${encoding}; decode failed or expanded beyond 5 MB)]`
       }
     }
-    return redactValue(body.toString('utf8').slice(0, maxBodyBytes))
+    const result = body.toString('utf8').slice(0, maxBodyBytes)
+    return chunks.truncated ? `${result}\n[正文仅保留前 5 MB]` : result
   }
 
-  function appendLimited(chunks, chunk, encoding) {
+  const appendLimited = (chunks, chunk, encoding) => {
     const currentSize = chunks.totalSize || 0
     const remaining = maxBodyBytes - currentSize
     if (remaining <= 0) {
@@ -136,7 +127,7 @@ if (captureSocketPath) {
     if (value.length > remaining) chunks.truncated = true
   }
 
-  async function readStreamLimited(stream) {
+  const readStreamLimited = async (stream, base64 = false) => {
     if (!stream) return undefined
     const reader = stream.getReader()
     const chunks = []
@@ -153,10 +144,12 @@ if (captureSocketPath) {
     } finally {
       await reader.cancel().catch(() => undefined)
     }
-    return redactValue(Buffer.concat(chunks).toString('utf8'))
+    const body = Buffer.concat(chunks)
+    const content = base64 ? `base64:${body.toString('base64')}` : body.toString('utf8')
+    return size >= maxBodyBytes ? `${content}\n[正文达到 5 MB 采集上限]` : content
   }
 
-  function emit(record) {
+  const emit = (record) => {
     if (!socketPath) return
     try {
       const client = net.createConnection(socketPath)
@@ -167,7 +160,7 @@ if (captureSocketPath) {
     }
   }
 
-  function patchRequest(module, protocol) {
+  const patchRequest = (module, protocol) => {
     const originalRequest = module.request
     module.request = function netTraceRequest(...args) {
       let requestOptions = args[0]
@@ -184,16 +177,13 @@ if (captureSocketPath) {
       const chunks = []
       const method = String(options.method || 'GET').toUpperCase()
       const headers = stringifyHeaders(options.headers)
-      if (options.auth) headers.authorization = '[REDACTED]'
-      if (options.headers?.authorization || options.headers?.Authorization) headers.authorization = '[REDACTED]'
       let url
       if (parsedUrl) {
-        url = redactValue(`${parsedUrl.origin}${options.path || `${parsedUrl.pathname}${parsedUrl.search}`}`)
+        url = `${parsedUrl.origin}${options.path || `${parsedUrl.pathname}${parsedUrl.search}`}`
       } else {
         url = `${options.protocol || protocol}//${options.hostname || options.host || 'localhost'}`
         if (options.port) url += `:${options.port}`
         url += options.path || '/'
-        url = redactValue(url)
       }
       const requestBodyChunks = []
       const record = {
@@ -220,7 +210,6 @@ if (captureSocketPath) {
         const result = originalEndForRequest.call(this, chunk, ...endArgs)
         // Headers may be added with setHeader() after request(), so snapshot the final set.
         record.requestHeaders = stringifyHeaders(req.getHeaders())
-        if (options.auth) record.requestHeaders.authorization = '[REDACTED]'
         record.requestBody = serializeRequestBody(requestBodyChunks, req.getHeaders())
         return result
       }
@@ -250,8 +239,8 @@ if (captureSocketPath) {
   patchRequest(http, 'http:')
   patchRequest(https, 'https:')
 
-  function createTracedFetch(fetchImplementation) {
-    return async function netTraceFetch(input, init) {
+  const createTracedFetch = (fetchImplementation) => {
+    return async (input, init) => {
       const startedAt = Date.now()
       const request = input instanceof Request ? input : null
       const url = typeof input === 'string' || input instanceof URL ? input.toString() : request?.url || String(input)
@@ -264,23 +253,30 @@ if (captureSocketPath) {
       if (captureBodies) {
         try {
           const body = init?.body
-          if (typeof body === 'string') requestBody = redactValue(body.slice(0, maxBodyBytes))
-          else if (body instanceof URLSearchParams) requestBody = redactValue(body.toString().slice(0, maxBodyBytes))
-          else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) requestBody = '[binary body]'
-          else if (body === undefined && request) requestBodyPromise = readStreamLimited(request.clone().body).catch(() => undefined)
+          if (typeof body === 'string') requestBody = body.slice(0, maxBodyBytes)
+          else if (body instanceof URLSearchParams) requestBody = body.toString().slice(0, maxBodyBytes)
+          else if (body instanceof ArrayBuffer) requestBody = `base64:${Buffer.from(body).toString('base64')}`
+          else if (ArrayBuffer.isView(body)) requestBody = `base64:${Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString('base64')}`
+          else if (body === undefined && request) {
+            const contentType = headers.get('content-type') || ''
+            requestBodyPromise = readStreamLimited(request.clone().body, !isTextContentType(contentType)).catch(() => undefined)
+          }
         } catch {
           // Request capture is best-effort and must not alter fetch behavior.
         }
       }
-      const record = { id: crypto.randomUUID(), timestamp: new Date().toISOString(), processId: process.pid, source: 'node', method, url: redactValue(url), requestHeaders, requestBody, durationMs: 0 }
+      const record = { id: crypto.randomUUID(), timestamp: new Date().toISOString(), processId: process.pid, source: 'node', method, url, requestHeaders, requestBody, durationMs: 0 }
       try {
-        const response = await fetchImplementation.call(this, input, init)
+        const response = await fetchImplementation(input, init)
         const pendingCaptures = []
         try {
           record.status = response.status
           record.responseHeaders = stringifyHeaders(Object.fromEntries(response.headers.entries()))
-          if (captureBodies && /^(text\/|application\/(json|[^;]+\+json|xml|[^;]+\+xml|javascript|x-www-form-urlencoded))/i.test(response.headers.get('content-type') || '')) {
-            pendingCaptures.push(readStreamLimited(response.clone().body).then((body) => { record.responseBody = body }, () => undefined))
+          if (captureBodies) {
+            const contentType = response.headers.get('content-type') || ''
+            pendingCaptures.push(readStreamLimited(response.clone().body, !isTextContentType(contentType)).then((body) => {
+              record.responseBody = body
+            }, () => undefined))
           }
         } catch {
           // A failed capture must not turn a successful request into a failed fetch.
@@ -349,7 +345,7 @@ if (captureSocketPath) {
     const Module = require('node:module')
     const originalLoad = Module._load
     const patched = new WeakSet()
-    function instrumentWebSocketExport(exported) {
+    const instrumentWebSocketExport = (exported) => {
       const WebSocketConstructor = exported?.WebSocket ?? exported
       const prototype = WebSocketConstructor?.prototype
       if (!prototype || patched.has(prototype) || typeof prototype.send !== 'function' || typeof prototype.emit !== 'function') return exported
@@ -366,13 +362,13 @@ if (captureSocketPath) {
       }
       return exported
     }
-    function emitWebSocketFrame(socket, method, data, isBinary = typeof data !== 'string') {
-      const url = redactValue(String(socket.url || socket._url || socket._url?.href || ''))
+    const emitWebSocketFrame = (socket, method, data, isBinary = typeof data !== 'string') => {
+      const url = String(socket.url || socket._url || socket._url?.href || '')
       if (!url) return
       let body
       if (captureBodies) {
-        if (isBinary) body = '[binary WebSocket frame]'
-        else body = redactValue(String(data).slice(0, maxBodyBytes))
+        if (isBinary) body = `base64:${Buffer.from(data).toString('base64')}`
+        else body = String(data).slice(0, maxBodyBytes)
       }
       emit({ id: crypto.randomUUID(), timestamp: new Date().toISOString(), processId: process.pid, source: 'node', method, url, requestHeaders: {}, requestBody: body, durationMs: 0 })
     }
